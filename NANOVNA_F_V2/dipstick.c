@@ -174,7 +174,7 @@ static struct { bool enabled; int type; } trace[TRACES_MAX];
 static int ui_mode = UI_NORMAL;
 static uint16_t operation_requested, redraw_request, last_button;
 static systime_t last_button_down_ticks;
-static uint16_t spi_buffer[SPI_BUFFER_SIZE];
+static uint16_t spi_buffer[SPI_BUFFER_SIZE] __attribute__((aligned(4)));   // aligned: also scratch for the S21 store
 
 static uint32_t checksum(const void *p, uint32_t len) {
   const uint32_t *w = (const uint32_t *)p;
@@ -584,7 +584,7 @@ static void input_poll(void) {
 // Transmission (S21): Advanced > Transmission S21. A screen of its own, drawn here
 // like the touch calibration, so the shared screens (and the H4 / F V2 builds) are
 // untouched. Port 1 drives, port 2 receives; rf_measure_s21() ranges the gain.
-// A thru calibration (response only) is kept for each range until power-off.
+// A thru calibration (response only) is kept for each range, in flash.
 //------------------------------------------------------------------------------
 #define S21_N     101
 #define S21_X0    64                        // plot, real pixels
@@ -605,6 +605,55 @@ static const struct { const char *name; freq_t lo, hi; } s21_ranges[S21_RANGES] 
 static float s21_thru[S21_RANGES][S21_N][2];   // raw S21 of the thru, per range
 static freq_t s21_thru_lo[S21_RANGES], s21_thru_hi[S21_RANGES];   // 0 = no thru calibration
 static float s21_raw[S21_N][2];
+static uint8_t s21_loaded, s21_save_bad;
+
+// The thru calibrations in flash, in their own 4 KB after the settings and S11 calibrations (hw.h),
+// so nothing saved before V0.3 moves. 16 bits a value, scaled per range: 0.001 dB steps at the top.
+#define S21_STORE_ADDR  (FLASH2_BASE + 0xB000u)
+#define S21_STORE_MAGIC 0x54313253u                 // "S21T"
+typedef struct {
+  uint32_t magic;
+  uint16_t version, points;
+  freq_t lo[S21_RANGES], hi[S21_RANGES];            // lo = 0: that range has no calibration
+  float scale[S21_RANGES];
+  int16_t d[S21_RANGES][S21_N][2];
+  uint32_t checksum;
+} s21_store_t;
+_Static_assert(sizeof(s21_store_t) <= 2 * FLASH2_SECTOR, "the S21 store fits its two sectors");
+_Static_assert(S21_STORE_ADDR + 2 * FLASH2_SECTOR <= FLASH2_BASE + FLASH2_SIZE, "and is inside FLASH2");
+_Static_assert(SLOT_ADDR(SAVEAREA_MAX) <= S21_STORE_ADDR, "after the last S11 calibration slot");
+_Static_assert(sizeof(s21_store_t) <= sizeof spi_buffer, "built in the drawing buffer");
+static void s21_store_load(void) {
+  const s21_store_t *st = (const s21_store_t *)S21_STORE_ADDR;
+  if (st->magic != S21_STORE_MAGIC || st->version != 1 || st->points != S21_N ||
+      st->checksum != checksum(st, offsetof(s21_store_t, checksum))) return;
+  for (int r = 0; r < S21_RANGES; r++) {
+    s21_thru_lo[r] = st->lo[r]; s21_thru_hi[r] = st->hi[r];
+    for (int i = 0; i < S21_N; i++)
+      for (int k = 0; k < 2; k++) s21_thru[r][i][k] = st->d[r][i][k] * st->scale[r];
+  }
+}
+static int s21_store_save(void) {
+  s21_store_t *sp = (s21_store_t *)(void *)spi_buffer;   // the drawing buffer is free while this runs
+#define st (*sp)
+  memset(&st, 0, sizeof st);
+  st.magic = S21_STORE_MAGIC; st.version = 1; st.points = S21_N;
+  for (int r = 0; r < S21_RANGES; r++) {
+    float mx = 0;
+    for (int i = 0; i < S21_N; i++)
+      for (int k = 0; k < 2; k++) { float a = fabsf(s21_thru[r][i][k]); if (a > mx) mx = a; }
+    st.lo[r] = mx > 0 ? s21_thru_lo[r] : 0; st.hi[r] = s21_thru_hi[r];
+    st.scale[r] = mx > 0 ? mx / 32767.0f : 1.0f;
+    for (int i = 0; i < S21_N; i++)
+      for (int k = 0; k < 2; k++) {
+        float q = s21_thru[r][i][k] / st.scale[r];
+        st.d[r][i][k] = (int16_t)(q >= 0 ? q + 0.5f : q - 0.5f);
+      }
+  }
+  st.checksum = checksum(&st, offsetof(s21_store_t, checksum));
+  return flash2_erase(S21_STORE_ADDR, 2 * FLASH2_SECTOR) && flash2_write(S21_STORE_ADDR, &st, sizeof st);
+#undef st
+}
 
 static char *s21_freq(char *b, freq_t f) {   // "500 kHz", "14.2 MHz", "2400 MHz"
   if (f < 1000000) { b = fmt_int(b, (int32_t)(f / 1000)); memcpy(b, " kHz", 5); return b + 4; }
@@ -643,7 +692,7 @@ static void s21_frame(int r, freq_t lo, freq_t hi, int armed) {
   p = s21_freq(b, lo); memcpy(p, " to ", 4); s21_freq(p + 4, hi);
   text(LCD_W / 2, 96, &dt_font_body, C_MUTED, C_BG, 1, b);
   if (armed) text(LCD_W / 2, 122, &dt_font_body, C_ACCENT, C_BG, 1, "Connect a thru cable port 1 to port 2, then THRU CAL");
-  else if (s21_thru_lo[r]) text(LCD_W / 2, 122, &dt_font_body, C_GOOD, C_BG, 1, "Thru calibrated (until power-off)");
+  else if (s21_thru_lo[r]) text(LCD_W / 2, 122, &dt_font_body, C_GOOD, C_BG, 1, s21_save_bad ? "Thru calibrated (could not be saved)" : "Thru calibrated");
   else text(LCD_W / 2, 122, &dt_font_body, C_BAD, C_BG, 1, "Not calibrated: raw reading, about +6 dB high");
   s21_button(0, "< RANGE", false);
   s21_button(1, armed ? "MEASURE THRU" : "THRU CAL", armed);
@@ -709,6 +758,7 @@ static void dt_port_s21(void) {
   int r = 0, armed = 0, mk = S21_N / 2, n = 0, over = 0;
   freq_t band_lo = frequency0, band_hi = frequency1 > frequency0 ? frequency1 : frequency0 + 1000000;
   bool redraw_frame = true;
+  if (!s21_loaded) { s21_store_load(); s21_loaded = 1; }
   while (buttons()) chThdSleepMilliseconds(10);
   for (;;) {
     freq_t lo = r ? s21_ranges[r].lo : band_lo, hi = r ? s21_ranges[r].hi : band_hi;
@@ -744,7 +794,10 @@ static void dt_port_s21(void) {
         s21_sweep(lo, hi, NSAMP_CAL, false, &over);
         int good = !over;
         for (int i = 0; i < S21_N && good; i++) if (s21_raw[i][0] == 0 && s21_raw[i][1] == 0) good = 0;
-        if (good) { memcpy(s21_thru[r], s21_raw, sizeof s21_raw); s21_thru_lo[r] = lo; s21_thru_hi[r] = hi; }
+        if (good) {
+          memcpy(s21_thru[r], s21_raw, sizeof s21_raw); s21_thru_lo[r] = lo; s21_thru_hi[r] = hi;
+          s21_save_bad = !s21_store_save();
+        }
         armed = 0;
       }
       redraw_frame = true;

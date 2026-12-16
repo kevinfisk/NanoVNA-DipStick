@@ -3,6 +3,8 @@
  *   0x08000000  64 KB   the U-disk bootloader (never touched)
  *   0x08010000  176 KB  the application (this image)
  *   0x0803C000  44 KB   DipStick's settings and calibrations (FLASH2_BASE in hw.h)
+ *   0x08047000  4 KB    DipStick's S21 thru calibrations (added in V0.3, after the area above, so
+ *                       settings and calibrations saved by V0.1 / V0.2 stay where they were)
  * The stock firmware's image covers all of this, so going back to stock replaces it.
  */
 MEMORY {
