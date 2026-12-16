@@ -28,6 +28,12 @@ DEFS   += -DDT_FV3
 LD      = link_v3.ld
 RF      = rf_v3.c
 OUT     = build/NanoVNA-FV3_DipStick-$(V3VERSION)
+# Which source a V3 build came from: commit, "-dirty" if it had uncommitted changes, and the UTC build date.
+# Shown on the start screen and in About. Always rebuilt, so the stamp is never stale.
+GITREV := $(shell git rev-parse --short=7 HEAD 2>/dev/null || echo nogit)$(shell git diff --quiet HEAD 2>/dev/null || echo -dirty)
+BUILDDATE := $(shell date -u +%Y-%m-%d)
+DEFS   += -DDT_BUILD_ID='"$(GITREV)"' -DDT_BUILD_DATE='"$(BUILDDATE)"'
+V3STAMP = FORCE
 ifeq ($(S21PROBE),1)
 DEFS   += -DS21_PROBE
 OUT     = build/NanoVNA-FV3_DipStick-$(V3VERSION)-S21PROBE
@@ -35,7 +41,7 @@ endif
 endif
 
 all: $(OUT).bin
-$(OUT).elf: $(SRCS) callsign.c hw.h rf.h otm8009a_init.h lcd_panels.h $(LD) ../vna_modules/dt_ui.c ../vna_modules/dt_analyzer.c
+$(OUT).elf: $(V3STAMP) $(SRCS) callsign.c hw.h rf.h otm8009a_init.h lcd_panels.h $(LD) ../vna_modules/dt_ui.c ../vna_modules/dt_analyzer.c
 	@mkdir -p build
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $(SRCS) -lm
 $(OUT).bin: $(OUT).elf
@@ -45,5 +51,7 @@ $(OUT).bin: $(OUT).elf
 v3check: rf_v3.c rf.h
 	@mkdir -p build
 	cc -O1 -Wall -DV3_TEST -I. -o build/v3check rf_v3.c -lm
+FORCE:
+.PHONY: FORCE
 clean:
 	rm -rf build
