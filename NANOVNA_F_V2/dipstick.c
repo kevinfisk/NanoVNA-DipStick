@@ -579,6 +579,183 @@ static void input_poll(void) {
   if (config.touch_ok && touch_raw(&rx, &ry)) operation_requested |= OP_TOUCH;
 }
 
+#ifdef DT_FV3
+//------------------------------------------------------------------------------
+// Transmission (S21): Advanced > Transmission S21. A screen of its own, drawn here
+// like the touch calibration, so the shared screens (and the H4 / F V2 builds) are
+// untouched. Port 1 drives, port 2 receives; rf_measure_s21() ranges the gain.
+// A thru calibration (response only) is kept for each range until power-off.
+//------------------------------------------------------------------------------
+#define S21_N     101
+#define S21_X0    64                        // plot, real pixels
+#define S21_W     400
+#define S21_Y0    150
+#define S21_H     400                       // +10 dB at the top, -90 dB at the bottom: 40 px a 10 dB
+#define S21_TOP   10.0f
+#define S21_DBPX  (S21_H / 100.0f)
+#define S21_RANGES 6
+static const struct { const char *name; freq_t lo, hi; } s21_ranges[S21_RANGES] = {
+  {"Antenna Check band", 0, 0},             // DipStick's own sweep range when the screen opened
+  {"HF 1-30 MHz", 1000000, 30000000},
+  {"VHF 30-300 MHz", 30000000, 300000000},
+  {"UHF 300-1000 MHz", 300000000, 1000000000},
+  {"1-3 GHz", 1000000000, 3000000000U},
+  {"Full 0.05-3 GHz", 50000, 3000000000U},
+};
+static float s21_thru[S21_RANGES][S21_N][2];   // raw S21 of the thru, per range
+static freq_t s21_thru_lo[S21_RANGES], s21_thru_hi[S21_RANGES];   // 0 = no thru calibration
+static float s21_raw[S21_N][2];
+
+static char *s21_freq(char *b, freq_t f) {   // "500 kHz", "14.2 MHz", "2400 MHz"
+  if (f < 1000000) { b = fmt_int(b, (int32_t)(f / 1000)); memcpy(b, " kHz", 5); return b + 4; }
+  b = fmt_fix(b, (int32_t)(f / 1000), 3);
+  while (b[-1] == '0') b--;
+  if (b[-1] == '.') b--;
+  memcpy(b, " MHz", 5);
+  return b + 4;
+}
+static char *s21_db(char *b, float db) {
+  b = fmt_fix(b, (int32_t)(db >= 0 ? db * 10 + 0.5f : db * 10 - 0.5f), 1);
+  memcpy(b, " dB", 4);
+  return b + 3;
+}
+// |S21| in dB at point i, and the phase in degrees: against the thru if there is one
+static float s21_point(int r, int i, float *deg) {
+  float re = s21_raw[i][0], im = s21_raw[i][1];
+  if (s21_thru_lo[r]) {
+    float tr = s21_thru[r][i][0], ti = s21_thru[r][i][1], d = tr * tr + ti * ti;
+    if (d > 0) { float a = (re * tr + im * ti) / d; im = (im * tr - re * ti) / d; re = a; }
+  }
+  if (deg) *deg = atan2f(im, re) * (180.0f / VNA_PI);
+  float m = re * re + im * im;
+  return m > 1e-20f ? 10.0f * log10f(m) : -200.0f;
+}
+static void s21_button(int i, const char *s, bool hot) {
+  int x = 8 + i * 158;
+  fill(x, 720, 148, 64, hot ? C_ACCENT : C_KEY);
+  text(x + 74, 742, &dt_font_bodyb, hot ? C_BG : C_TEXT, hot ? C_ACCENT : C_KEY, 1, s);
+}
+static void s21_frame(int r, freq_t lo, freq_t hi, int armed) {
+  char b[48], *p;
+  fill(0, 0, LCD_W, LCD_H, C_BG);
+  text(LCD_W / 2, 18, &dt_font_title, C_ACCENT, C_BG, 1, "TRANSMISSION  S21");
+  text(LCD_W / 2, 64, &dt_font_big, C_TEXT, C_BG, 1, s21_ranges[r].name);
+  p = s21_freq(b, lo); memcpy(p, " to ", 4); s21_freq(p + 4, hi);
+  text(LCD_W / 2, 96, &dt_font_body, C_MUTED, C_BG, 1, b);
+  if (armed) text(LCD_W / 2, 122, &dt_font_body, C_ACCENT, C_BG, 1, "Connect a thru cable port 1 to port 2, then THRU CAL");
+  else if (s21_thru_lo[r]) text(LCD_W / 2, 122, &dt_font_body, C_GOOD, C_BG, 1, "Thru calibrated (until power-off)");
+  else text(LCD_W / 2, 122, &dt_font_body, C_BAD, C_BG, 1, "Not calibrated: raw reading, about +6 dB high");
+  s21_button(0, "< RANGE", false);
+  s21_button(1, armed ? "MEASURE THRU" : "THRU CAL", armed);
+  s21_button(2, "RANGE >", false);
+  text(LCD_W / 2, 698, &dt_font_small, C_MUTED, C_BG, 1, "Hold the middle key: back.  Tap the plot: marker");
+}
+static void s21_plot(int r, int n, int mk, freq_t lo, freq_t hi, int over) {
+  char b[64], *p;
+  fill(0, S21_Y0 - 8, LCD_W, S21_H + 152, C_BG);         // down to y 694, above the key hint
+  for (int k = 0; k <= 10; k++) {
+    int y = S21_Y0 + k * S21_H / 10;
+    fill(S21_X0, y, S21_W, 1, k == 1 ? C_MUTED : C_KEY);
+    p = fmt_int(b, (int32_t)S21_TOP - 10 * k);
+    text(S21_X0 - 6, y - 7, &dt_font_small, C_MUTED, C_BG, 2, b);
+  }
+  for (int k = 0; k <= 4; k++) fill(S21_X0 + k * S21_W / 4, S21_Y0, 1, S21_H, C_KEY);
+  s21_freq(b, lo); text(S21_X0, S21_Y0 + S21_H + 6, &dt_font_small, C_MUTED, C_BG, 0, b);
+  s21_freq(b, hi); text(S21_X0 + S21_W, S21_Y0 + S21_H + 6, &dt_font_small, C_MUTED, C_BG, 2, b);
+  int ylast = 0, xlast = 0, imax = 0, imin = 0;
+  float vmax = -1e9f, vmin = 1e9f;
+  for (int i = 0; i < n; i++) {
+    float db = s21_point(r, i, NULL);
+    if (db > vmax) { vmax = db; imax = i; }
+    if (db < vmin) { vmin = db; imin = i; }
+    float yf = S21_Y0 + (S21_TOP - db) * S21_DBPX;
+    int y = yf < S21_Y0 ? S21_Y0 : yf > S21_Y0 + S21_H - 2 ? S21_Y0 + S21_H - 2 : (int)yf;
+    int x = S21_X0 + i * (S21_W - 2) / (S21_N - 1);
+    if (i == 0) { ylast = y; xlast = x; }
+    int y0 = y < ylast ? y : ylast, h = (y > ylast ? y - ylast : ylast - y) + 2;
+    fill(xlast, ylast, x - xlast + 2, 2, C_GOOD);       // a step: along at the last level, then up or down
+    fill(x, y0, 2, h, C_GOOD);
+    ylast = y; xlast = x;
+  }
+  if (n < 1) return;
+  if (mk >= n) mk = n - 1;
+  fill(S21_X0 + mk * (S21_W - 2) / (S21_N - 1), S21_Y0, 1, S21_H, C_ACCENT);
+  freq_t step = (hi - lo) / (S21_N - 1);
+  float deg, db = s21_point(r, mk, &deg);
+  p = s21_freq(b, lo + step * (uint32_t)mk); memcpy(p, ":  ", 3); p = s21_db(p + 3, db);
+  memcpy(p, "  ", 2); p = fmt_int(p + 2, (int32_t)(deg >= 0 ? deg + 0.5f : deg - 0.5f)); memcpy(p, " deg", 5);
+  text(LCD_W / 2, S21_Y0 + S21_H + 34, &dt_font_big, C_ACCENT, C_BG, 1, b);
+  p = b; memcpy(p, "Max ", 4); p = s21_db(p + 4, vmax); memcpy(p, " at ", 4); s21_freq(p + 4, lo + step * (uint32_t)imax);
+  text(LCD_W / 2, S21_Y0 + S21_H + 72, &dt_font_body, C_TEXT, C_BG, 1, b);
+  p = b; memcpy(p, "Min ", 4); p = s21_db(p + 4, vmin); memcpy(p, " at ", 4); s21_freq(p + 4, lo + step * (uint32_t)imin);
+  text(LCD_W / 2, S21_Y0 + S21_H + 96, &dt_font_body, C_TEXT, C_BG, 1, b);
+  if (over) text(LCD_W / 2, S21_Y0 + S21_H + 122, &dt_font_body, C_BAD, C_BG, 1, "Port 2 overload: too much signal at some points");
+}
+// One sweep of range r into s21_raw. Returns the number of points done (less if a key or tap cut it short);
+// *over is set if port 2 clipped at the lowest gain
+static int s21_sweep(freq_t lo, freq_t hi, uint32_t nsamp, bool interruptible, int *over) {
+  int rx, ry;
+  *over = 0;
+  for (int i = 0; i < S21_N; i++) {
+    cf_t g;
+    rf_set_freq(lo + (freq_t)((uint64_t)(hi - lo) * (uint32_t)i / (S21_N - 1)));
+    if (rf_measure_s21(&g, nsamp) == 2) *over = 1;
+    s21_raw[i][0] = g.re; s21_raw[i][1] = g.im;
+    if (interruptible && (buttons() || (config.touch_ok && touch_raw(&rx, &ry)))) return i + 1;
+  }
+  return S21_N;
+}
+static void dt_port_s21(void) {
+  int r = 0, armed = 0, mk = S21_N / 2, n = 0, over = 0;
+  freq_t band_lo = frequency0, band_hi = frequency1 > frequency0 ? frequency1 : frequency0 + 1000000;
+  bool redraw_frame = true;
+  while (buttons()) chThdSleepMilliseconds(10);
+  for (;;) {
+    freq_t lo = r ? s21_ranges[r].lo : band_lo, hi = r ? s21_ranges[r].hi : band_hi;
+    if (s21_thru_lo[r] && (s21_thru_lo[r] != lo || s21_thru_hi[r] != hi)) s21_thru_lo[r] = 0;   // the band moved
+    if (redraw_frame) { s21_frame(r, lo, hi, armed); redraw_frame = false; n = 0; }
+    int done = s21_sweep(lo, hi, 1500, true, &over);
+    if (done == S21_N) { n = done; s21_plot(r, n, mk, lo, hi, over); }
+    int b = buttons(), act = 0;                 // 1 range down, 2 thru, 3 range up, 4 back
+    if (b & BTN_MID) {
+      uint32_t t0 = now_ms();
+      while (buttons() & BTN_MID) { if (now_ms() - t0 >= KEY_LONG_MS) { act = 4; break; } chThdSleepMilliseconds(5); }
+      if (!act) act = 2;
+    } else if (b & BTN_LEFT) act = 1;
+    else if (b & BTN_RIGHT) act = 3;
+    else if (touch_sample()) {
+      int x = touch_px, y = touch_py;
+      if (y >= 712) act = x < 162 ? 1 : x < 320 ? 2 : 3;
+      else if (y >= S21_Y0 && y < S21_Y0 + S21_H && x >= S21_X0 - 10 && x < S21_X0 + S21_W + 10 && n) {
+        int m = (x - S21_X0) * (S21_N - 1) / (S21_W - 2);
+        mk = m < 0 ? 0 : m >= S21_N ? S21_N - 1 : m;
+        s21_plot(r, n, mk, lo, hi, over);
+      }
+      int rx, ry;
+      while (touch_raw(&rx, &ry)) chThdSleepMilliseconds(10);
+    }
+    while (buttons()) chThdSleepMilliseconds(10);
+    if (act == 4) break;
+    if (act == 1 || act == 3) { r = (r + (act == 3 ? 1 : S21_RANGES - 1)) % S21_RANGES; armed = 0; redraw_frame = true; }
+    if (act == 2) {
+      if (!armed) armed = 1;
+      else {
+        s21_button(1, "MEASURING...", true);
+        s21_sweep(lo, hi, NSAMP_CAL, false, &over);
+        int good = !over;
+        for (int i = 0; i < S21_N && good; i++) if (s21_raw[i][0] == 0 && s21_raw[i][1] == 0) good = 0;
+        if (good) { memcpy(s21_thru[r], s21_raw, sizeof s21_raw); s21_thru_lo[r] = lo; s21_thru_hi[r] = hi; }
+        armed = 0;
+      }
+      redraw_frame = true;
+    }
+  }
+  last_button = (uint16_t)get_buttons();
+  last_button_down_ticks = now_ms();
+  request_to_redraw(REDRAW_ALL);
+}
+#endif
+
 //------------------------------------------------------------------------------
 // The DipStick modules themselves
 //------------------------------------------------------------------------------

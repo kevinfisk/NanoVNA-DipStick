@@ -416,29 +416,35 @@ void rf_set_freq(uint32_t f) {
   mode = (int8_t)m;
 }
 
-/* Reference then test port, back to back, both at the same receiver gain. The gain follows the
-   signal: down when a reading comes near the converter's limits, up when both readings are small. */
-static int measure_pair(cf_t *ref, cf_t *dut, uint32_t n, int *lo, int *hi) {
+/* Reference then a second reading (test port, or port 2 for S21), back to back, both at the same
+   receiver gain. The gain follows the signal: down when a reading comes near the converter's limits,
+   up when both readings are small. Because the two readings always share one gain, their ratio needs
+   no gain-step correction: stock v0.6.0 ranges the port 2 reading alone and so has to scale it back by
+   a gain table (FUN_08026640); here the reference is simply read again at the new gain. */
+#define ADC_CLIP_LO 50                                /* the stock firmware's limits (port 2 ranging) */
+#define ADC_CLIP_HI 4050
+static int measure_pair_sw(cf_t *ref, cf_t *dut, uint32_t n, int *lo, int *hi, int sw) {
   int lowered = 0;
   adc_dead = 0;
   for (int tries = 0; ; tries++) {
     int l1, h1, l2, h2;
     sw_bridge(SW_REF); rd = adc_wr();
     adc_skip(SETTLE); adc_acc(n, ref, &l1, &h1);
-    sw_bridge(SW_DUT);
+    sw_bridge(sw);
     adc_skip(SETTLE); adc_acc(n, dut, &l2, &h2);
     if (l2 < l1) l1 = l2;
     if (h2 > h1) h1 = h2;
     if (lo) *lo = l1;
     if (hi) *hi = h1;
     if (adc_dead || tries >= 4) break;
-    if ((l1 <= 50 || h1 >= 4050) && gain > 0) { gain--; lowered = 1; }
+    if ((l1 <= ADC_CLIP_LO || h1 >= ADC_CLIP_HI) && gain > 0) { gain--; lowered = 1; }
     else if (!lowered && gain < 3 && h1 - l1 < 500) gain++;
     else break;
     sw_gain(gain); rd = adc_wr(); adc_skip(SETTLE_GAIN);
   }
   return !adc_dead;
 }
+#define measure_pair(ref, dut, n, lo, hi) measure_pair_sw(ref, dut, n, lo, hi, SW_DUT)
 
 void rf_measure(rf_meas_t *m, uint32_t n) {
   m->ok = measure_pair(&m->ref, &m->dut, n, &m->lo, &m->hi);
@@ -458,21 +464,22 @@ int rf_measure_s11(cf_t *g, uint32_t n) {
   return 1;
 }
 
-/* EXPERIMENTAL: raw transmission (port 2 / reference). Unlike stock, the gain is not ranged on the
-   port 2 reading and no gain-step correction is applied, so the magnitude is only right while the
-   gain stays where the reference reading left it. */
+/* Raw transmission, port 2 / reference (stock: S21 = step 3 / step 1). The receiver gain is ranged on
+   the port 2 reading itself, so a thru that is louder than the reference (about +6 dB on a Rev.D unit)
+   no longer clips. Returns 0 if no data, 2 if port 2 still clipped at the lowest gain, else 1.
+   The result still carries the port 2 path's own gain and phase: a thru calibration removes them. */
 int rf_measure_s21(cf_t *g, uint32_t n) {
   cf_t ref, p2;
   int l, h;
-  int ok = measure_pair(&ref, &p2, n, 0, 0);       /* sets the gain on the reference path */
-  sw_bridge(SW_PORT2);
-  adc_skip(SETTLE); adc_acc(n, &p2, &l, &h);
+  int ok = measure_pair_sw(&ref, &p2, n, &l, &h, SW_PORT2);
+  sw_bridge(SW_DUT);                                 /* leave the switches as an S11 reading expects */
   float d = ref.re * ref.re + ref.im * ref.im;
-  if (!ok || adc_dead || d <= 0) { g->re = g->im = 0; return 0; }
+  if (!ok || d <= 0) { g->re = g->im = 0; return 0; }
   g->re = (p2.re * ref.re + p2.im * ref.im) / d;
   g->im = (p2.im * ref.re - p2.re * ref.im) / d;
-  return 1;
+  return (l <= ADC_CLIP_LO || h >= ADC_CLIP_HI) ? 2 : 1;
 }
+int rf_v3_gain(void) { return gain; }
 
 #ifdef S21_PROBE
 /* Test build only: levels of the three readings at the current frequency, for the S21 probe meter.
