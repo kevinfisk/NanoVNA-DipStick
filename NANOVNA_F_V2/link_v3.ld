@@ -11,7 +11,8 @@ MEMORY {
   FLASH (rx)  : ORIGIN = 0x08010000, LENGTH = 176K
   RAM   (rwx) : ORIGIN = 0x20000000, LENGTH = 96K
 }
-_estack = ORIGIN(RAM) + LENGTH(RAM);
+_estack = ORIGIN(RAM) + LENGTH(RAM);   /* the stack's top on a 96 KB part; with EOPB0 = 0xFE startup.c
+                                          puts it at 0x20038000 instead, the top of 224 KB */
 SECTIONS {
   .isr_vector : { KEEP(*(.isr_vector)) } > FLASH
   .text : { *(.text*) *(.rodata*) . = ALIGN(4); } > FLASH

@@ -1,7 +1,7 @@
 #include <stdint.h>
 extern uint32_t _sidata, _sdata, _edata, _sbss, _ebss, _estack;
 int main(void);
-#ifdef DT_FV2_REVC
+#if defined(DT_FV2_REVC) || defined(DT_FV3)
 #define Reset_Handler start_c   /* the stack is set first, whatever the bootloader left */
 __attribute__((used))
 #endif
@@ -12,7 +12,20 @@ void Reset_Handler(void) {
   main();
   for (;;) {}
 }
-#ifdef DT_FV2_REVC
+#ifdef DT_FV3
+#undef Reset_Handler
+/* The AT32F403A gives 224 KB of RAM when the option byte EOPB0 (0x1FFFF810) is 0xFE, which the stock
+   firmware needs (its stack starts at 0x20037950), and 96 KB otherwise. The program and its variables
+   stay in the first 96 KB (link_v3.ld); the stack goes to the top of whichever RAM is really there. */
+__attribute__((naked)) void Reset_Handler(void) {
+  __asm volatile (
+    "cpsid i\n movs r0, #0\n msr control, r0\n isb\n"
+    "ldr r0, =0x1FFFF810\n ldrh r0, [r0]\n movw r1, #0x01FE\n cmp r0, r1\n"
+    "ite eq\n ldreq r0, =0x20038000\n ldrne r0, =_estack\n"
+    "msr msp, r0\n b start_c");
+}
+void Default_Handler(void) { for (;;) {} }
+#elif defined(DT_FV2_REVC)
 #undef Reset_Handler
 __attribute__((naked)) void Reset_Handler(void) {
   __asm volatile ("cpsid i\n movs r0, #0\n msr control, r0\n isb\n ldr r0, =_estack\n msr msp, r0\n b start_c");

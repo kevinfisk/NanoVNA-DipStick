@@ -853,12 +853,12 @@ __attribute__((noreturn)) void fault_show(const uint32_t *frame) {
 /* How much RAM the processor gives us. The AT32F403A has 224 KB but starts with 96 KB unless the
    option byte EOPB0 (user system data, 0x1FFFF810: low byte the value, high byte its complement)
    is 0xFE. Stock App v0.6.0 uses RAM past 96 KB, so the unit is expected to say 224 KB. For a report:
-   the byte, and, when it says 224 KB, whether the top of that RAM really reads back. */
+   the byte, whether the upper RAM really reads back, and where startup.c put the stack. */
 #define V3_EOPB0 (*(volatile const uint16_t *)0x1FFFF810u)
 static int v3_ram_kb(void) {
   uint16_t e = V3_EOPB0;
   if ((e & 0xFF) != 0xFE || ((e >> 8) ^ 0xFF) != 0xFE) return 96;
-  static const uint32_t at[3] = {0x20018000u, 0x20028000u, 0x20037FFCu};
+  static const uint32_t at[3] = {0x20018000u, 0x20024000u, 0x20030000u};   // below the stack (startup.c)
   for (int k = 0; k < 3; k++) {
     volatile uint32_t *p = (volatile uint32_t *)at[k];
     uint32_t keep = *p;
@@ -874,7 +874,9 @@ static void v3_ram_report(char *b) {
   memcpy(p, "RAM ", 4); p += 4;
   if (kb < 0) { memcpy(p, "224 KB set but failed the test", 31); p += 30; }
   else { p = fmt_int(p, kb); memcpy(p, " KB", 3); p += 3; }
-  memcpy(p, " (EOPB0 ", 8); p = fmt_hex(p + 8, V3_EOPB0, 4); memcpy(p, ")", 2);
+  memcpy(p, " (EOPB0 ", 8); p = fmt_hex(p + 8, V3_EOPB0, 4); memcpy(p, ")", 2); p++;
+  uint32_t sp; __asm volatile ("mrs %0, msp" : "=r"(sp));
+  memcpy(p, sp > 0x20018000u ? ", stack high" : ", stack low", 13);
 }
 #endif
 
