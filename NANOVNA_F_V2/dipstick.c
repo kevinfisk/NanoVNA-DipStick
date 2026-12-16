@@ -849,6 +849,35 @@ __attribute__((noreturn)) void fault_show(const uint32_t *frame) {
 }
 #endif
 
+#ifdef DT_FV3
+/* How much RAM the processor gives us. The AT32F403A has 224 KB but starts with 96 KB unless the
+   option byte EOPB0 (user system data, 0x1FFFF810: low byte the value, high byte its complement)
+   is 0xFE. Stock App v0.6.0 uses RAM past 96 KB, so the unit is expected to say 224 KB. For a report:
+   the byte, and, when it says 224 KB, whether the top of that RAM really reads back. */
+#define V3_EOPB0 (*(volatile const uint16_t *)0x1FFFF810u)
+static int v3_ram_kb(void) {
+  uint16_t e = V3_EOPB0;
+  if ((e & 0xFF) != 0xFE || ((e >> 8) ^ 0xFF) != 0xFE) return 96;
+  static const uint32_t at[3] = {0x20018000u, 0x20028000u, 0x20037FFCu};
+  for (int k = 0; k < 3; k++) {
+    volatile uint32_t *p = (volatile uint32_t *)at[k];
+    uint32_t keep = *p;
+    *p = 0xA5C3F00Fu ^ at[k]; if (*p != (0xA5C3F00Fu ^ at[k])) return -1;
+    *p = ~(0xA5C3F00Fu ^ at[k]); if (*p != ~(0xA5C3F00Fu ^ at[k])) return -1;
+    *p = keep;
+  }
+  return 224;
+}
+static void v3_ram_report(char *b) {
+  int kb = v3_ram_kb();
+  char *p = b;
+  memcpy(p, "RAM ", 4); p += 4;
+  if (kb < 0) { memcpy(p, "224 KB set but failed the test", 31); p += 30; }
+  else { p = fmt_int(p, kb); memcpy(p, " KB", 3); p += 3; }
+  memcpy(p, " (EOPB0 ", 8); p = fmt_hex(p + 8, V3_EOPB0, 4); memcpy(p, ")", 2);
+}
+#endif
+
 #if defined(DT_FV3) && defined(S21_PROBE)
 /* Test build: a live meter of the three receiver readings and |S21|, before the normal screens.
    Left / right: next frequency. Middle: carry on to DipStick (which then shows S21 as if it were S11). */
@@ -907,6 +936,7 @@ int main(void) {
   text(LCD_W / 2, 412, &dt_font_body, C_ACCENT, C_BG, 1, "V3 " DT_FV2_VERSION " \x80 " DT_BUILD_ID " \x80 " DT_BUILD_DATE);
 #endif
   if (!(rf & RF_SI5351_FOUND)) text(LCD_W / 2, 492, &dt_font_body, C_BAD, C_BG, 1, "Signal source does not answer");
+  { char b[48]; v3_ram_report(b); text(LCD_W / 2, 518, &dt_font_body, C_MUTED, C_BG, 1, b); }
   delay_ms(3000);
 #ifdef S21_PROBE
   s21_probe_meter();
