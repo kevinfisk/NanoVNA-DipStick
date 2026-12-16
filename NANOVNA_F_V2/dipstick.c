@@ -636,6 +636,9 @@ int main(void) {
 #ifdef DT_FV3                               // never run on a real unit: say what was found, for reports
   text(LCD_W / 2, 440, &dt_font_body, C_MUTED, C_BG, 1, "Experimental build for the NanoVNA-F V3");
   text(LCD_W / 2, 466, &dt_font_body, C_TEXT, C_BG, 1, rf_v3_lmx() ? "Synthesizers: LMX type" : "Synthesizers: MAX type");
+#ifdef DT_BUILD_ID                          // which build this is: version, commit, build date
+  text(LCD_W / 2, 412, &dt_font_body, C_ACCENT, C_BG, 1, "V3 " DT_FV2_VERSION " \x80 " DT_BUILD_ID " \x80 " DT_BUILD_DATE);
+#endif
   if (!(rf & RF_SI5351_FOUND)) text(LCD_W / 2, 492, &dt_font_body, C_BAD, C_BG, 1, "Signal source does not answer");
   delay_ms(3000);
 #endif

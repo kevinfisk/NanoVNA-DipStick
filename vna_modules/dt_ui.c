@@ -83,7 +83,11 @@ enum { A_SMITH, A_RX, A_COAXT, A_COUNT };   // the SWR Chart is on the main menu
 #ifdef DT_FV3                     // NanoVNA-F V3: its own version number (the same number is in NANOVNA_F_V2/Makefile)
 #undef DT_FV2_VERSION
 #define DT_FV2_VERSION "V0.2"
+#ifdef DT_BUILD_ID                // short, so the commit fits on the About line
+#define DT_FV2_NAME "F V3 "
+#else
 #define DT_FV2_NAME "NanoVNA-F V3 port "
+#endif
 #elif defined(DT_F1)              // original NanoVNA-F: its own version number (the same number is in NANOVNA_F/Makefile)
 #undef DT_FV2_VERSION
 #define DT_FV2_VERSION "V0.1"
@@ -95,7 +99,11 @@ enum { A_SMITH, A_RX, A_COAXT, A_COUNT };   // the SWR Chart is on the main menu
 #endif
 // About line with the screen ID added, filled in by the port at start-up (dt_fv2_set_lcd). The ID
 // is what tells the F V2's different LCD panels apart, so it is the first thing to ask for in a report.
+#if defined(DT_FV3) && defined(DT_BUILD_ID)   // V3: the git commit the build came from, to tell test builds apart
+static char dt_fv2_about[80];
+#else
 static char dt_fv2_about[56];
+#endif
 // callsign.txt from the update drive, for the main menu: read once at start-up (NANOVNA_F_V2/callsign.c).
 // Longer files are ignored, as the stock firmware does.
 #define DT_OWNER_MAX 50
@@ -106,6 +114,9 @@ static void dt_fv2_set_lcd(const uint8_t id[3]) {
   for (const char *b = DT_FV2_NAME; *b;) *q++ = *b++;
   for (const char *b = base; *b;) *q++ = *b++;
   for (int k = 0; k < 3; k++) { *q++ = hex[id[k] >> 4]; *q++ = hex[id[k] & 15]; }
+#if defined(DT_FV3) && defined(DT_BUILD_ID)
+  for (const char *b = " \x80 " DT_BUILD_ID; *b;) *q++ = *b++;
+#endif
   *q = 0;
 }
 #endif
