@@ -39,6 +39,9 @@ typedef uint32_t systime_t;
 #define FREQUENCY_MIN 50000U
 #ifdef DT_F1
 #define FREQUENCY_MAX 1300000000U   // original NanoVNA-F: Si5351 harmonics
+#elif defined(DT_FV3)
+#define FREQUENCY_MAX 4200000000U   // NanoVNA-F V3: the synthesizers go to 6 GHz, but frequencies here are
+                                    // 32-bit Hz; 4.2 GHz keeps every sum (and synth 2 at +44.99 MHz in rf_v3.c) safe
 #else
 #define FREQUENCY_MAX 3000000000U
 #endif
@@ -599,8 +602,8 @@ static const struct { const char *name; freq_t lo, hi; } s21_ranges[S21_RANGES] 
   {"HF 1-30 MHz", 1000000, 30000000},
   {"VHF 30-300 MHz", 30000000, 300000000},
   {"UHF 300-1000 MHz", 300000000, 1000000000},
-  {"1-3 GHz", 1000000000, 3000000000U},
-  {"Full 0.05-3 GHz", 50000, 3000000000U},
+  {"1-4.2 GHz", 1000000000, FREQUENCY_MAX},
+  {"Full 0.05-4.2 GHz", 50000, FREQUENCY_MAX},
 };
 static float s21_thru[S21_RANGES][S21_N][2];   // raw S21 of the thru, per range
 static freq_t s21_thru_lo[S21_RANGES], s21_thru_hi[S21_RANGES];   // 0 = no thru calibration

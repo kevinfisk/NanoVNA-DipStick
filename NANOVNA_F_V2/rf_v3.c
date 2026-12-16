@@ -190,12 +190,17 @@ static const struct { uint16_t lo, hi; uint8_t c0, c1; uint16_t a0, a1; } lmx_co
   {3200, 3650, 131, 19, 138, 137}, {3650, 4200, 143, 25, 162, 142}, {4200, 4650, 135, 34, 126, 114},
   {4650, 5200, 136, 25, 195, 172}, {5200, 5750, 133, 20, 190, 163}, {5750, 6400, 151, 27, 256, 204},
 };
-static void lmx_tune(int dev, uint32_t f) {
+/* Above 3.2 GHz the output comes straight from the oscillator (R45 OUTA_MUX = VCO), and from 3.7 GHz
+   on at full output power, as the stock firmware does (App v0.6.0 FUN_0801a944, checked in an emulator). */
+#define LMX_DIRECT_HZ 3200000000ull                 /* above this: no output divider */
+#define LMX_FULLPWR_HZ 3700000000ull                /* from this: OUTA_PWR 15 instead of 10 */
+static void lmx_tune(int dev, uint64_t f) {
   static const uint8_t code[8] = {0, 1, 3, 5, 7, 9, 12, 14};   /* output divider 2, 4, ... 256 */
   int k = 7;                                        /* the largest divider that keeps the oscillator at or under 6.4 GHz */
-  while (k > 0 && ((uint64_t)f << (k + 1)) > 6400000000ull) k--;
-  uint64_t vco = (uint64_t)f << (k + 1);
-  if (vco > 6400000000ull) vco = 6400000000ull;     /* above 3.2 GHz out: not used by DipStick */
+  while (k > 0 && (f << (k + 1)) > 6400000000ull) k--;
+  int direct = f > LMX_DIRECT_HZ;
+  uint64_t vco = direct ? f : f << (k + 1);
+  if (vco > 6400000000ull) vco = 6400000000ull;     /* the oscillator's top */
   int c = 0;
   while (c < 5 && vco > (uint64_t)lmx_core[c].hi * 1000000u) c++;
   uint64_t lo = (uint64_t)lmx_core[c].lo * 1000000u, span = (uint64_t)(lmx_core[c].hi - lmx_core[c].lo) * 1000000u;
@@ -205,7 +210,7 @@ static void lmx_tune(int dev, uint32_t f) {
   uint32_t n = (uint32_t)(vco / XTAL), num = (uint32_t)(vco % XTAL);
   lmx_write(dev, 0x4E0000 | (cap << 1) | 1);
   lmx_write(dev, 0x4B0800 | (uint32_t)code[k] << 6);
-  lmx_write(dev, 0x2DC61F);
+  lmx_write(dev, direct ? 0x2DCE1F : 0x2DC61F);
   lmx_write(dev, 0x2B0000 | (num & 0xFFFF));
   lmx_write(dev, 0x2A0000 | (num >> 16));
   lmx_write(dev, 0x273600);
@@ -214,7 +219,7 @@ static void lmx_tune(int dev, uint32_t f) {
   lmx_write(dev, 0x144048 | (uint32_t)(c + 1) << 11);
   lmx_write(dev, 0x110000 | amp);
   lmx_write(dev, 0x2C0FA3);
-  lmx_write(dev, 0x2C0AA3);                         /* output on, the level stock uses below 3.7 GHz */
+  lmx_write(dev, f >= LMX_FULLPWR_HZ ? 0x2C0FA3 : 0x2C0AA3);   /* output on, at stock's level for f */
   lmx_write(dev, 0x00201C);                         /* start the chip's calibration */
 }
 
@@ -224,8 +229,8 @@ static void max_init(void) {
   for (int n = 0; n < 2; n++)
     for (int k = 0; k < 12; k++) max_write(n, init[k % 6]);   /* R5 down to R0, twice */
 }
-static void max_tune(int n, uint32_t f) {
-  uint32_t khz = f / 1000u, d = 0;                  /* output divider 2^d: the oscillator runs at 3 GHz or more */
+static void max_tune(int n, uint64_t f) {
+  uint32_t khz = (uint32_t)(f / 1000u), d = 0;                  /* output divider 2^d: the oscillator runs at 3 GHz or more */
   while (d < 7 && (khz << d) < 3000000u) d++;
   uint32_t vco = khz << d;
   /* Register 2: the stock firmware halves the charge pump current from 2569.001 to 2783.999 MHz.
@@ -237,13 +242,13 @@ static void max_tune(int n, uint32_t f) {
 }
 
 /* ---------------- tuning ---------------- */
-static void v3_tune(uint32_t f) {
+static void v3_tune(uint64_t f) {           /* 64 bits: synth 2 runs 44.99 MHz above f, past 4.29 GHz */
   static const uint8_t pd[3] = {0x80, 0x80, 0x80};
   if (f < LOW_LIMIT) {
     if (is_lmx) lmx_off();
     si_w(0, 3, 0xFE);
     si_wn(0, 17, pd, 3);
-    si_low(f);
+    si_low((uint32_t)f);
     if (is_lmx) lmx_tune(2, f + IF1_HZ);
     else max_tune(1, f + IF1_HZ);
   } else {
@@ -262,7 +267,7 @@ int main(int argc, char **argv) {                   /* v3check <lmx 0|1> <Hz> | 
     si_init(0); si_init(1);
     if (is_lmx) lmx_init(); else max_init();
     si_lo2();
-  } else v3_tune((uint32_t)strtoul(argv[2], 0, 10));
+  } else v3_tune(strtoull(argv[2], 0, 10));
   return 0;
 }
 #else
