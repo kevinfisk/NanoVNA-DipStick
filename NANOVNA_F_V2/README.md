@@ -180,9 +180,12 @@ Before you try it:
   to stock. The bootloader is not touched. Both directions worked on the unit
   tested.
 - Your stock settings and calibrations live in files on the unit's drive and are
-  left alone. DipStick keeps its own at `0x0803C000` to `0x08046FFF`, inside the
-  program area, so going back to stock and then to DipStick again starts fresh.
-- Range is 50 kHz to 3 GHz for now, reflection (port 1) only, like the F V2 port.
+  left alone. DipStick keeps its own at `0x0803C000` to `0x08047FFF` (the last
+  4 KB, from V0.3, hold the S21 thru calibrations), inside the program area, so
+  going back to stock and then to DipStick again starts fresh.
+- Range is 50 kHz to 3 GHz for now. Reflection (port 1) on every screen, and from
+  V0.3 transmission (port 1 to port 2) under Advanced > Transmission S21, with a
+  thru calibration for each of its ranges.
 - The start screen says which synthesizers it found (`LMX type` or `MAX type`).
   On MAX-type boards frequencies are rounded to 10 kHz, as those chips step.
 - The backlight runs at full brightness, and the buzzer is not used.
