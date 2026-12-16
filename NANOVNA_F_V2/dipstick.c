@@ -304,6 +304,9 @@ static void cal_interpolate(freq_t f, float c[3][2]) {
 static bool sweep(bool break_on_operation) {
   int n = sweep_points;
   bool apply = (cal_status & CALSTAT_APPLY) != 0;
+#ifdef S21_PROBE
+  apply = false;                            // test build: an S11 calibration means nothing for S21
+#endif
   bool same_grid = cal_frequency0 == frequency0 && cal_frequency1 == frequency1 && cal_sweep_points == n;
   for (int i = 0; i < n; i++) {
     freq_t f = getFrequency(i);
@@ -616,6 +619,40 @@ __attribute__((noreturn)) void fault_show(const uint32_t *frame) {
 }
 #endif
 
+#if defined(DT_FV3) && defined(S21_PROBE)
+/* Test build: a live meter of the three receiver readings and |S21|, before the normal screens.
+   Left / right: next frequency. Middle: carry on to DipStick (which then shows S21 as if it were S11). */
+static void s21_probe_meter(void) {
+  static const uint32_t fq[3] = {10000000u, 145000000u, 1000000000u};
+  static const char *const fn[3] = {"10 MHz", "145 MHz", "1 GHz"};
+  int fi = 0;
+  fill(0, 400, LCD_W, 360, C_BG);
+  text(LCD_W / 2, 410, &dt_font_body, C_ACCENT, C_BG, 1, "S21 PROBE: port 2 test");
+  text(LCD_W / 2, 700, &dt_font_body, C_MUTED, C_BG, 1, "Left/right: frequency.  Middle: continue");
+  while (buttons()) delay_ms(10);
+  for (;;) {
+    int b = buttons();
+    if (b & BTN_MID) break;
+    if (b & (BTN_LEFT | BTN_RIGHT)) { fi = (fi + 1) % 3; while (buttons()) delay_ms(10); }
+    int lv[3]; float s21;
+    rf_set_freq(fq[fi]);
+    int clip = rf_probe_levels(lv, &s21, 1500);
+    char l1[48], l2[48], l3[48], *p;
+    p = l1; memcpy(p, "Freq ", 5); p += 5; strcpy(p, fn[fi]);
+    p = l2; memcpy(p, "ref ", 4); p = fmt_int(p + 4, lv[0]); memcpy(p, "  p1 ", 5);
+    p = fmt_int(p + 5, lv[1]); memcpy(p, "  p2 ", 5); p = fmt_int(p + 5, lv[2]); strcpy(p, " dBFS");
+    p = l3; memcpy(p, "|S21| ", 6); p = fmt_int(p + 6, (int32_t)(s21 >= 0 ? s21 + 0.5f : s21 - 0.5f));
+    strcpy(p, clip ? " dB (port 2 clipped)" : " dB");
+    fill(0, 450, LCD_W, 220, C_BG);
+    text(LCD_W / 2, 460, &dt_font_body, C_TEXT, C_BG, 1, l1);
+    text(LCD_W / 2, 510, &dt_font_body, C_TEXT, C_BG, 1, l2);
+    text(LCD_W / 2, 580, &dt_font_big, clip ? C_BAD : C_GOOD, C_BG, 1, l3);
+    delay_ms(250);
+  }
+  while (buttons()) delay_ms(10);
+}
+#endif
+
 int main(void) {
   __asm volatile ("cpsid i");
   for (int n = 0; n < 3; n++) { NVIC_ICER(n) = 0xFFFFFFFF; NVIC_ICPR(n) = 0xFFFFFFFF; }
@@ -638,6 +675,9 @@ int main(void) {
   text(LCD_W / 2, 466, &dt_font_body, C_TEXT, C_BG, 1, rf_v3_lmx() ? "Synthesizers: LMX type" : "Synthesizers: MAX type");
   if (!(rf & RF_SI5351_FOUND)) text(LCD_W / 2, 492, &dt_font_body, C_BAD, C_BG, 1, "Signal source does not answer");
   delay_ms(3000);
+#ifdef S21_PROBE
+  s21_probe_meter();
+#endif
 #endif
 #ifdef DT_F1                                // never run on a real unit: say so, for reports
   text(LCD_W / 2, 440, &dt_font_body, C_MUTED, C_BG, 1, "Experimental build for the original NanoVNA-F");

@@ -28,6 +28,10 @@ DEFS   += -DDT_FV3
 LD      = link_v3.ld
 RF      = rf_v3.c
 OUT     = build/NanoVNA-FV3_DipStick-$(V3VERSION)
+ifeq ($(S21PROBE),1)
+DEFS   += -DS21_PROBE
+OUT     = build/NanoVNA-FV3_DipStick-$(V3VERSION)-S21PROBE
+endif
 endif
 
 all: $(OUT).bin

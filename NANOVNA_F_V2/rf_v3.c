@@ -268,10 +268,13 @@ int main(int argc, char **argv) {                   /* v3check <lmx 0|1> <Hz> | 
 #else
 
 /* ---------------- switches ---------------- */
-enum { SW_REF, SW_DUT };
+/* SW_PORT2: the stock firmware's third reading (App v0.6.0 FUN_0801c648), taken only when an S21
+   trace is on: PC3 = 0, PC4 = PC5 = PA1 = PA5 = 1. Stock computes S21 = port 2 / reference. */
+enum { SW_REF, SW_DUT, SW_PORT2 };
 static void sw_bridge(int s) {
+  int p2 = s == SW_PORT2;
   PIN_SET(GPIOC, 3, s == SW_REF);
-  PIN_LO(GPIOC, 4); PIN_LO(GPIOC, 5); PIN_LO(GPIOA, 1); PIN_LO(GPIOA, 5);
+  PIN_SET(GPIOC, 4, p2); PIN_SET(GPIOC, 5, p2); PIN_SET(GPIOA, 1, p2); PIN_SET(GPIOA, 5, p2);
 }
 static uint8_t gain;             /* 0 (lowest) .. 3; kept from one point to the next */
 static void sw_gain(int g) { PIN_SET(GPIOC, 1, g & 2); PIN_SET(GPIOC, 2, g & 1); }
@@ -443,6 +446,9 @@ void rf_measure(rf_meas_t *m, uint32_t n) {
 }
 
 int rf_measure_s11(cf_t *g, uint32_t n) {
+#ifdef S21_PROBE
+  return rf_measure_s21(g, n);                       /* test build: every screen shows S21 instead */
+#endif
   cf_t ref, dut;
   int ok = measure_pair(&ref, &dut, n, 0, 0);
   float d = ref.re * ref.re + ref.im * ref.im;
@@ -451,6 +457,40 @@ int rf_measure_s11(cf_t *g, uint32_t n) {
   g->im = (dut.im * ref.re - dut.re * ref.im) / d;
   return 1;
 }
+
+/* EXPERIMENTAL: raw transmission (port 2 / reference). Unlike stock, the gain is not ranged on the
+   port 2 reading and no gain-step correction is applied, so the magnitude is only right while the
+   gain stays where the reference reading left it. */
+int rf_measure_s21(cf_t *g, uint32_t n) {
+  cf_t ref, p2;
+  int l, h;
+  int ok = measure_pair(&ref, &p2, n, 0, 0);       /* sets the gain on the reference path */
+  sw_bridge(SW_PORT2);
+  adc_skip(SETTLE); adc_acc(n, &p2, &l, &h);
+  float d = ref.re * ref.re + ref.im * ref.im;
+  if (!ok || adc_dead || d <= 0) { g->re = g->im = 0; return 0; }
+  g->re = (p2.re * ref.re + p2.im * ref.im) / d;
+  g->im = (p2.im * ref.re - p2.re * ref.im) / d;
+  return 1;
+}
+
+#ifdef S21_PROBE
+/* Test build only: levels of the three readings at the current frequency, for the S21 probe meter.
+   lv: reference, port 1, port 2 in dB below full scale. Returns 1 if the port 2 reading clipped. */
+static float rf_level_db_(const cf_t *z, uint32_t n);
+int rf_probe_levels(int lv[3], float *s21_db, uint32_t n) {
+  cf_t ref, p1, p2;
+  int l, h;
+  measure_pair(&ref, &p1, n, 0, 0);
+  sw_bridge(SW_PORT2);
+  adc_skip(SETTLE); adc_acc(n, &p2, &l, &h);
+  lv[0] = (int)rf_level_db_(&ref, n); lv[1] = (int)rf_level_db_(&p1, n); lv[2] = (int)rf_level_db_(&p2, n);
+  float a = sqrtf(ref.re * ref.re + ref.im * ref.im), b = sqrtf(p2.re * p2.re + p2.im * p2.im);
+  *s21_db = (a > 0 && b > 0) ? 20.0f * log10f(b / a) : -99.0f;
+  return l <= 50 || h >= 4050;
+}
+static float rf_level_db_(const cf_t *z, uint32_t n) { return rf_level_db(z, n); }
+#endif
 
 float rf_level_db(const cf_t *z, uint32_t n) {
   float mag = sqrtf(z->re * z->re + z->im * z->im);
