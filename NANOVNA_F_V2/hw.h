@@ -75,8 +75,9 @@ void spi_flash_read(uint32_t addr, uint8_t *buf, uint32_t len);
 void lcd_blit_swapped(int x, int y, int w, int h, const uint16_t *px);
 /* Where settings and calibrations live, 2 KB sectors. Both return 1 when the flash reads back right. */
 #if defined(DT_FV3)
-#define FLASH2_BASE   0x0803C000u       /* the space after the program (see link_v3.ld) */
-#define FLASH2_SIZE   0xC000u           /* as Rev.C, plus 0x08047000-0x08047FFF for the S21 thru calibration */
+#define FLASH2_BASE   0x08074000u       /* from V0.4: the top 48 KB of the first 512 KB (see v3_store.h) */
+#define FLASH2_SIZE   0xC000u           /* as Rev.C, plus 0x0807F000-0x0807FFFF for the S21 thru calibration */
+#define FLASH2_OLD_BASE 0x0803C000u     /* where V0.1-V0.3 kept the same 48 KB: copied across once */
 #elif defined(DT_FV2_REVC)
 #define FLASH2_BASE   0x0803C000u       /* no second bank: the space after the program (see link_revc.ld) */
 #define FLASH2_SIZE   0xB000u           /* just what dipstick.c uses; the stock settings start at 0x08048000 */
@@ -86,6 +87,15 @@ void lcd_blit_swapped(int x, int y, int w, int h, const uint16_t *px);
 #endif
 #define FLASH2_SECTOR 0x800u
 int  flash2_erase(uint32_t addr, uint32_t len);
+/* V3: big buffers go in the RAM above 96 KB (link_v3.ld .bss_hi), which needs EOPB0 = 0xFE (224 KB).
+   startup.c clears it only then; main() stops before anything touches it otherwise. */
+#if defined(DT_FV3)
+#define DT_HI_RAM __attribute__((section(".bss_hi"), aligned(4)))
+#define V3_RAM_224 ((*(volatile const uint16_t *)0x1FFFF810u) == 0x01FEu)
+#define V3_FLASH_KB (*(volatile const uint16_t *)0x1FFFF7E0u)   /* flash size register, in KB */
+#else
+#define DT_HI_RAM
+#endif
 int  flash2_write(uint32_t addr, const void *data, uint32_t len);
 void bat_init(void);
 int  bat_pin_mv(void);           /* voltage at PC0 in mV */

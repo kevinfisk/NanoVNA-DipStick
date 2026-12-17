@@ -9,6 +9,13 @@ void Reset_Handler(void) {
   uint32_t *s = &_sidata, *d = &_sdata;
   while (d < &_edata) *d++ = *s++;
   for (d = &_sbss; d < &_ebss;) *d++ = 0;
+#ifdef DT_FV3
+  {                                       /* the RAM above 96 KB exists only when EOPB0 = 0xFE */
+    extern uint32_t _sbss_hi, _ebss_hi;
+    if (*(volatile const uint16_t *)0x1FFFF810u == 0x01FEu)
+      for (d = &_sbss_hi; d < &_ebss_hi;) *d++ = 0;
+  }
+#endif
   main();
   for (;;) {}
 }

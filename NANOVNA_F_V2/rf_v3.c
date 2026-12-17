@@ -301,7 +301,7 @@ static void sw_gain(int g) { PIN_SET(GPIOC, 1, g & 2); PIN_SET(GPIOC, 2, g & 1);
 #define NBUF   3000u             /* multiple of CYCLE, so a buffer position also tells the phase */
 #define SETTLE 300u              /* samples to skip after moving a switch (200 us) */
 #define SETTLE_GAIN 1500u        /* and after a gain change (1 ms) */
-static uint16_t adc_buf[NBUF];
+static uint16_t adc_buf[NBUF] DT_HI_RAM;   /* above 96 KB on 224 KB parts (hw.h) */
 static uint32_t rd;
 static int adc_dead;
 static const int16_t tab_cos[CYCLE] = {32767, 26509, 10126, -10126, -26509, -32767, -26509, -10126, 10126, 26509};

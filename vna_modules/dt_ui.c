@@ -86,7 +86,7 @@ enum { A_SMITH, A_RX, A_COAXT, A_COUNT };   // the SWR Chart is on the main menu
 #if defined(DT_FV2)
 #ifdef DT_FV3                     // NanoVNA-F V3: its own version number (the same number is in NANOVNA_F_V2/Makefile)
 #undef DT_FV2_VERSION
-#define DT_FV2_VERSION "V0.3"
+#define DT_FV2_VERSION "V0.4"
 #ifdef DT_BUILD_ID                // short, so the commit fits on the About line
 #define DT_FV2_NAME "F V3 "
 #else

@@ -168,7 +168,7 @@ static config_t config = {FV2_MAGIC, {0}, 70, 0, 0, 0, {0}, 0};
 #define cal_status       current_props._cal_status
 #define cal_data         current_props._cal_data
 
-static float measured[2][SWEEP_POINTS_MAX][2];
+static float measured[2][SWEEP_POINTS_MAX][2] DT_HI_RAM;
 // As main.c: true from a completed sweep until what is swept changes, so the DT screens
 // (dt_ui_draw) never analyse the previous range's data as the new one's.
 // set_sweep_frequency() and load_properties() always clear it, set_sweep_points() when the count changes.
@@ -177,7 +177,7 @@ static struct { bool enabled; int type; } trace[TRACES_MAX];
 static int ui_mode = UI_NORMAL;
 static uint16_t operation_requested, redraw_request, last_button;
 static systime_t last_button_down_ticks;
-static uint16_t spi_buffer[SPI_BUFFER_SIZE] __attribute__((aligned(4)));   // aligned: also scratch for the S21 store
+static uint16_t spi_buffer[SPI_BUFFER_SIZE] DT_HI_RAM __attribute__((aligned(4)));   // aligned: also scratch for the S21 store
 
 static uint32_t checksum(const void *p, uint32_t len) {
   const uint32_t *w = (const uint32_t *)p;
@@ -195,6 +195,23 @@ static void config_load(void) {
   const config_t *c = (const config_t *)CONFIG_ADDR;
   if (c->magic == FV2_MAGIC && c->checksum == checksum(c, offsetof(config_t, checksum))) config = *c;
 }
+
+#ifdef DT_FV3
+// V0.4 moved the settings area (v3_store.h). Copy the old one across once, before anything is read.
+#include "v3_store.h"
+static int v3s_valid(uintptr_t area) {
+  const config_t *c = (const config_t *)area;
+  return c->magic == FV2_MAGIC && c->checksum == checksum(c, offsetof(config_t, checksum));
+}
+static int v3s_erase(uintptr_t a, uint32_t n) { return flash2_erase((uint32_t)a, n); }
+static int v3s_write(uintptr_t a, const void *p, uint32_t n) { return flash2_write((uint32_t)a, p, n); }
+static int v3_store_result = -1;
+static void v3_store_move(void) {
+  extern uint32_t _image_end;
+  const v3_store_ops_t o = {FLASH2_OLD_BASE, FLASH2_BASE, FLASH2_SIZE, (uintptr_t)&_image_end, v3s_valid, v3s_erase, v3s_write};
+  v3_store_result = v3_store_migrate(&o);
+}
+#endif
 
 static const properties_t *get_properties(int id) {
   if (id < 0 || id >= SAVEAREA_MAX) return NULL;
@@ -605,9 +622,9 @@ static const struct { const char *name; freq_t lo, hi; } s21_ranges[S21_RANGES] 
   {"1-4.2 GHz", 1000000000, FREQUENCY_MAX},
   {"Full 0.05-4.2 GHz", 50000, FREQUENCY_MAX},
 };
-static float s21_thru[S21_RANGES][S21_N][2];   // raw S21 of the thru, per range
+static float s21_thru[S21_RANGES][S21_N][2] DT_HI_RAM;   // raw S21 of the thru, per range
 static freq_t s21_thru_lo[S21_RANGES], s21_thru_hi[S21_RANGES];   // 0 = no thru calibration
-static float s21_raw[S21_N][2];
+static float s21_raw[S21_N][2] DT_HI_RAM;
 static uint8_t s21_loaded, s21_save_bad;
 
 // The thru calibrations in flash, in their own 4 KB after the settings and S11 calibrations (hw.h),
@@ -874,6 +891,7 @@ static int v3_ram_kb(void) {
 static void v3_ram_report(char *b) {
   int kb = v3_ram_kb();
   char *p = b;
+  memcpy(p, "Flash ", 6); p = fmt_int(p + 6, V3_FLASH_KB); memcpy(p, " KB, ", 5); p += 5;
   memcpy(p, "RAM ", 4); p += 4;
   if (kb < 0) { memcpy(p, "224 KB set but failed the test", 31); p += 30; }
   else { p = fmt_int(p, kb); memcpy(p, " KB", 3); p += 3; }
@@ -932,16 +950,27 @@ int main(void) {
   fill(0, 0, LCD_W, LCD_H, C_BG);
   if (!xtal) stop("Clock crystal not running", "DipStick cannot measure without it.");
   text(LCD_W / 2, 380, &dt_font_big, C_ACCENT, C_BG, 1, "DipStick");
+#ifdef DT_FV3                               // big buffers live above 96 KB, settings at the top of 512 KB
+  if (!V3_RAM_224) stop("This build needs 224 KB of RAM", "Option byte EOPB0 is not 0xFE (stock firmware sets it).");
+  if (V3_FLASH_KB < 512) stop("This build needs 512 KB of flash", "The flash size register reads less.");
+  v3_store_move();
+#endif
   int rf = rf_init();
   if (!(rf & RF_ADC_RUNNING)) stop("Receiver sampling did not start", "Please report this.");
-#ifdef DT_FV3                               // never run on a real unit: say what was found, for reports
+#ifdef DT_FV3                               // say what was found, for reports
   text(LCD_W / 2, 440, &dt_font_body, C_MUTED, C_BG, 1, "Experimental build for the NanoVNA-F V3");
   text(LCD_W / 2, 466, &dt_font_body, C_TEXT, C_BG, 1, rf_v3_lmx() ? "Synthesizers: LMX type" : "Synthesizers: MAX type");
 #ifdef DT_BUILD_ID                          // which build this is: version, commit, build date
   text(LCD_W / 2, 412, &dt_font_body, C_ACCENT, C_BG, 1, "V3 " DT_FV2_VERSION " \x80 " DT_BUILD_ID " \x80 " DT_BUILD_DATE);
 #endif
   if (!(rf & RF_SI5351_FOUND)) text(LCD_W / 2, 492, &dt_font_body, C_BAD, C_BG, 1, "Signal source does not answer");
-  { char b[48]; v3_ram_report(b); text(LCD_W / 2, 518, &dt_font_body, C_MUTED, C_BG, 1, b); }
+  { char b[64]; v3_ram_report(b); text(LCD_W / 2, 518, &dt_font_body, C_MUTED, C_BG, 1, b); }
+  {                                         // what happened to the settings area (v3_store.h)
+    static const char *const msg[] = {"Settings: in place", "Settings: none saved yet", "Settings: moved to their new place",
+                                      "Settings: move FAILED, starting fresh", "Settings: old place already overwritten"};
+    if (v3_store_result >= 0 && v3_store_result <= 4)
+      text(LCD_W / 2, 544, &dt_font_body, v3_store_result >= 3 ? C_BAD : C_MUTED, C_BG, 1, msg[v3_store_result]);
+  }
   delay_ms(3000);
 #ifdef S21_PROBE
   s21_probe_meter();
