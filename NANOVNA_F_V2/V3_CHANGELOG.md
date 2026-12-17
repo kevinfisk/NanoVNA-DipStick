@@ -17,6 +17,9 @@ Each version is one snapshot commit on the branch, with a test plan in the proje
   and full 0.05-4.2 GHz). The S21 thru store moves to version 2; version 1 is read once, keeping the
   band, HF, VHF and UHF thru calibrations and dropping the two ranges that changed.
 - **Saved antenna results** from V0.4 or older are not shown (their layout changed); save them again.
+- **Recalibration notices**: on the first V0.5 start the start screen lists what happened to saved data
+  (S11 calibrations kept or lost, S21 thru cals above 1 GHz to redo, old saved results cleared) and stays
+  up 8 s instead of 3 s. A calibration that is lost is always announced, never silently dropped.
 - **Keypad** accepts frequencies up to the 64-bit limit; the sweep is clamped to 6.3 GHz as before.
 - **Program area** in `link_v3.ld` is now 400 KB, with a link-time check that the image ends before the
   settings area (`0x08074000`). V0.5 itself is about 171 KB, so it still ends below `0x0803C000` and

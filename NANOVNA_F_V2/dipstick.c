@@ -256,7 +256,7 @@ typedef struct {
   uint32_t checksum;
 } properties_v1_t;
 _Static_assert(sizeof(properties_v1_t) <= 0x2000, "the old layout");
-static int props_upgraded;                          // slots rewritten at this start, for the start screen
+static int props_upgraded, props_failed;            // slots rewritten (or not) at this start, for the start screen
 static void props_upgrade(void) {
   for (int id = 0; id < SAVEAREA_MAX; id++) {
     const properties_v1_t *o = (const properties_v1_t *)SLOT_ADDR(id);
@@ -268,7 +268,7 @@ static void props_upgrade(void) {
     current_props._cal_sweep_points = o->_cal_sweep_points;
     current_props._reserved = o->_reserved;  current_props._spare = o->_spare;
     memcpy(current_props._cal_data, o->_cal_data, sizeof current_props._cal_data);
-    if (caldata_save(id) == 0 && get_properties(id)) props_upgraded++;
+    if (caldata_save(id) == 0 && get_properties(id)) props_upgraded++; else props_failed++;
   }
   memset(&current_props, 0, sizeof current_props);
 }
@@ -687,6 +687,7 @@ _Static_assert(sizeof(s21_store_t) <= sizeof spi_buffer, "built in the drawing b
 // V0.3-V0.4 layout: 6 ranges, 32-bit frequencies. Ranges 0-3 (band, HF, VHF, UHF) are the same now;
 // the old 1-4.2 GHz and full-range thru calibrations do not match a range any more and are dropped.
 #define S21_V1_RANGES 6
+static int s21_v1_dropped;                          // V0.5 start: thru cals of the two old ranges that changed
 typedef struct {
   uint32_t magic;
   uint16_t version, points;
@@ -699,6 +700,7 @@ static int s21_store_load_v1(void) {
   const s21_store_v1_t *st = (const s21_store_v1_t *)S21_STORE_ADDR;
   if (st->magic != S21_STORE_MAGIC || st->version != 1 || st->points != S21_N ||
       st->checksum != checksum(st, offsetof(s21_store_v1_t, checksum))) return 0;
+  s21_v1_dropped = (st->lo[4] != 0) + (st->lo[5] != 0);
   for (int r = 0; r < 4; r++) {
     s21_thru_lo[r] = st->lo[r]; s21_thru_hi[r] = st->hi[r];
     for (int i = 0; i < S21_N; i++)
@@ -709,7 +711,7 @@ static int s21_store_load_v1(void) {
 static int s21_store_save(void);
 static void s21_store_load(void) {
   const s21_store_t *st = (const s21_store_t *)S21_STORE_ADDR;
-  if (s21_store_load_v1()) { s21_store_save(); return; }   // rewritten once in the new layout
+  if (s21_store_load_v1()) { if (!s21_store_save()) s21_save_bad = 1; return; }   // rewritten once in the new layout
   if (st->magic != S21_STORE_MAGIC || st->version != S21_STORE_VER || st->points != S21_N ||
       st->checksum != checksum(st, offsetof(s21_store_t, checksum))) return;
   for (int r = 0; r < S21_RANGES; r++) {
@@ -718,6 +720,19 @@ static void s21_store_load(void) {
       for (int k = 0; k < 2; k++) s21_thru[r][i][k] = st->d[r][i][k] * st->scale[r];
   }
 }
+#ifdef DT_FV3
+// V0.5 start: convert the thru store now rather than when the S21 screen first opens, so the start
+// screen can say what has to be calibrated again. Saved antenna results of V0.4 or older cannot be
+// read any more (their layout changed): count them, then clear the page so the notice shows once.
+static int results_dropped;
+static void v3_upgrade_store(void) {
+  s21_store_load(); s21_loaded = 1;
+  if (*(const uint16_t *)RESULTS_ADDR == 0xD75Au) { // at least one V0.4 record (V0.5 writes 0xD75B)
+    results_dropped = 1;
+    flash2_erase(RESULTS_ADDR, FLASH2_SECTOR);
+  }
+}
+#endif
 static int s21_store_save(void) {
   s21_store_t *sp = (s21_store_t *)(void *)spi_buffer;   // the drawing buffer is free while this runs
 #define st (*sp)
@@ -1020,6 +1035,7 @@ int main(void) {
   if (V3_FLASH_KB < 512) stop("This build needs 512 KB of flash", "The flash size register reads less.");
   v3_store_move();
   props_upgrade();                          // V0.5: calibrations saved by V0.2-V0.4 into the 64-bit layout
+  v3_upgrade_store();                       // and the S21 thru store; old saved results are dropped
 #endif
   int rf = rf_init();
   if (!(rf & RF_ADC_RUNNING)) stop("Receiver sampling did not start", "Please report this.");
@@ -1037,11 +1053,22 @@ int main(void) {
     if (v3_store_result >= 0 && v3_store_result <= 4)
       text(LCD_W / 2, 544, &dt_font_body, v3_store_result >= 3 ? C_BAD : C_MUTED, C_BG, 1, msg[v3_store_result]);
   }
-  if (props_upgraded) {                     // V0.5 rewrote older calibration slots
-    char b[48]; char *p = fmt_int(b, props_upgraded); strcpy(p, " calibration(s) converted to V0.5 layout");
-    text(LCD_W / 2, 570, &dt_font_body, C_MUTED, C_BG, 1, b);
+  int notes = 0;                            // what the V0.5 layout change did to saved data (once)
+  if (props_upgraded) {
+    char b[64]; char *p = fmt_int(b, props_upgraded); strcpy(p, " S11 calibration(s) kept (converted)");
+    text(LCD_W / 2, 570 + 26 * notes++, &dt_font_body, C_MUTED, C_BG, 1, b);
   }
-  delay_ms(3000);
+  if (props_failed) {
+    char b[64]; char *p = fmt_int(b, props_failed); strcpy(p, " S11 calibration(s) lost: RECALIBRATE");
+    text(LCD_W / 2, 570 + 26 * notes++, &dt_font_body, C_BAD, C_BG, 1, b);
+  }
+  if (s21_v1_dropped > 0)
+    text(LCD_W / 2, 570 + 26 * notes++, &dt_font_body, C_BAD, C_BG, 1, "S21 thru cal above 1 GHz: do THRU CAL again");
+  if (s21_save_bad)
+    text(LCD_W / 2, 570 + 26 * notes++, &dt_font_body, C_BAD, C_BG, 1, "S21 thru cals not saved: do THRU CAL again");
+  if (results_dropped)
+    text(LCD_W / 2, 570 + 26 * notes++, &dt_font_body, C_MUTED, C_BG, 1, "Saved antenna results from V0.4 cleared");
+  delay_ms(notes ? 8000 : 3000);            // long enough to read the notices
 #ifdef S21_PROBE
   s21_probe_meter();
 #endif
