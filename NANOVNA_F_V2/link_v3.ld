@@ -12,7 +12,7 @@
  * top of 224 KB, where startup.c puts the stack.
  */
 MEMORY {
-  FLASH (rx)  : ORIGIN = 0x08010000, LENGTH = 176K
+  FLASH (rx)  : ORIGIN = 0x08010000, LENGTH = 400K  /* V0.5: up to the settings area at 0x08074000 */
   RAM   (rwx) : ORIGIN = 0x20000000, LENGTH = 96K
   RAM_HI (rw) : ORIGIN = 0x20018000, LENGTH = 104K   /* 224 KB parts only; 24 KB stack above it */
 }
@@ -28,3 +28,4 @@ SECTIONS {
   .bss  : { _sbss = .; *(.bss*) *(COMMON) . = ALIGN(4); _ebss = .; } > RAM
   _image_end = LOADADDR(.data) + SIZEOF(.data);   /* first flash address past this image */
 }
+ASSERT(_image_end <= 0x08074000, "the app runs into the settings area (FLASH2_BASE in hw.h)")

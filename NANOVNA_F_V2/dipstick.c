@@ -27,7 +27,11 @@
 //------------------------------------------------------------------------------
 // The NanoVNA-D names DipStick is written against
 //------------------------------------------------------------------------------
+#ifdef DT_FV3
+typedef uint64_t freq_t;                    // NanoVNA-F V3 (V0.5): up to 6.3 GHz, past 32 bits
+#else
 typedef uint32_t freq_t;
+#endif
 typedef uint32_t systime_t;
 #define SWEEP_POINTS_MAX 201
 #define SWEEP_POINTS_MIN 21
@@ -40,8 +44,8 @@ typedef uint32_t systime_t;
 #ifdef DT_F1
 #define FREQUENCY_MAX 1300000000U   // original NanoVNA-F: Si5351 harmonics
 #elif defined(DT_FV3)
-#define FREQUENCY_MAX 4200000000U   // NanoVNA-F V3: the synthesizers go to 6 GHz, but frequencies here are
-                                    // 32-bit Hz; 4.2 GHz keeps every sum (and synth 2 at +44.99 MHz in rf_v3.c) safe
+#define FREQUENCY_MAX 6300000000ULL // NanoVNA-F V3: the synthesizers' range, as the stock firmware (and NanoVNA-Saver's
+                                    // F_V3 driver) use it. freq_t is 64 bits on this build only
 #else
 #define FREQUENCY_MAX 3000000000U
 #endif
@@ -133,6 +137,11 @@ float dt_port_z(void);
 // What is kept in flash (addresses in hw.h, clear of the stock firmware's own data)
 //------------------------------------------------------------------------------
 #define FV2_MAGIC      0x44543246u                  // "F2TD"
+#ifdef DT_FV3
+#define PROPS_MAGIC    0x36543346u                  // "F3T6": V0.5 calibration slots, 64-bit frequencies
+#else
+#define PROPS_MAGIC    FV2_MAGIC
+#endif
 #define CONFIG_ADDR    (FLASH2_BASE)                // 1 sector
 #define RESULTS_ADDR   (FLASH2_BASE + 0x0800u)      // 1 sector: saved results
 #define SLOT_ADDR(i)   (FLASH2_BASE + 0x1000u + (uint32_t)(i) * 0x2000u)   // 4 sectors a calibration
@@ -216,13 +225,13 @@ static void v3_store_move(void) {
 static const properties_t *get_properties(int id) {
   if (id < 0 || id >= SAVEAREA_MAX) return NULL;
   const properties_t *p = (const properties_t *)SLOT_ADDR(id);
-  if (p->magic != FV2_MAGIC || p->checksum != checksum(p, offsetof(properties_t, checksum))) return NULL;
+  if (p->magic != PROPS_MAGIC || p->checksum != checksum(p, offsetof(properties_t, checksum))) return NULL;
   return p;
 }
 static bool caldata_verify(int id) { return get_properties(id) != NULL; }
 static int caldata_save(int id) {
   if (id < 0 || id >= SAVEAREA_MAX) return -1;
-  current_props.magic = FV2_MAGIC;
+  current_props.magic = PROPS_MAGIC;
   current_props.checksum = checksum(&current_props, offsetof(properties_t, checksum));
   return flash2_erase(SLOT_ADDR(id), 0x2000) && flash2_write(SLOT_ADDR(id), &current_props, sizeof current_props) ? 0 : -1;
 }
@@ -234,6 +243,36 @@ static int load_properties(int id) {
   return 0;
 }
 static int dt_import_old_cal(void) { return 0; }    // nothing from another firmware to bring in
+
+#ifdef DT_FV3
+// V0.5 made frequencies 64-bit, so a calibration slot saved by V0.2-V0.4 has the older layout
+// (32-bit frequencies, magic F2TD). Rewrite each such slot once, at start, in the new layout.
+typedef struct {
+  uint32_t magic;
+  uint32_t f[4];                                    // cal_frequency0, cal_frequency1, frequency0, frequency1
+  uint16_t _cal_status, _sweep_points, _cal_sweep_points;
+  uint8_t _reserved, _spare;
+  float _cal_data[5][SWEEP_POINTS_MAX][2];
+  uint32_t checksum;
+} properties_v1_t;
+_Static_assert(sizeof(properties_v1_t) <= 0x2000, "the old layout");
+static int props_upgraded;                          // slots rewritten at this start, for the start screen
+static void props_upgrade(void) {
+  for (int id = 0; id < SAVEAREA_MAX; id++) {
+    const properties_v1_t *o = (const properties_v1_t *)SLOT_ADDR(id);
+    if (o->magic != FV2_MAGIC || o->checksum != checksum(o, offsetof(properties_v1_t, checksum))) continue;
+    memset(&current_props, 0, sizeof current_props);
+    current_props._cal_frequency0 = o->f[0]; current_props._cal_frequency1 = o->f[1];
+    current_props._frequency0 = o->f[2];     current_props._frequency1 = o->f[3];
+    current_props._cal_status = o->_cal_status; current_props._sweep_points = o->_sweep_points;
+    current_props._cal_sweep_points = o->_cal_sweep_points;
+    current_props._reserved = o->_reserved;  current_props._spare = o->_spare;
+    memcpy(current_props._cal_data, o->_cal_data, sizeof current_props._cal_data);
+    if (caldata_save(id) == 0 && get_properties(id)) props_upgraded++;
+  }
+  memset(&current_props, 0, sizeof current_props);
+}
+#endif
 
 static void dt_results_write(const void *buf) {
   if (flash2_erase(RESULTS_ADDR, FLASH2_SECTOR)) flash2_write(RESULTS_ADDR, buf, DT_RESULTS_SIZE);
@@ -307,10 +346,10 @@ static void cal_interpolate(freq_t f, float c[3][2]) {
   if (n < 2 || f <= cal_frequency0) i = 0;
   else if (f >= cal_frequency1) { i = n - 2; t = 1; }
   else {
-    uint32_t span = cal_frequency1 - cal_frequency0;
+    freq_t span = cal_frequency1 - cal_frequency0;
     uint64_t pos = (uint64_t)(f - cal_frequency0) * (uint32_t)(n - 1);
     i = (int)(pos / span);
-    t = (float)(uint32_t)(pos % span) / (float)span;
+    t = (float)(freq_t)(pos % span) / (float)span;   // the remainder is below span, so it fits freq_t
     if (i > n - 2) { i = n - 2; t = 1; }
   }
   for (int k = 0; k < 3; k++)
@@ -613,14 +652,15 @@ static void input_poll(void) {
 #define S21_H     400                       // +10 dB at the top, -90 dB at the bottom: 40 px a 10 dB
 #define S21_TOP   10.0f
 #define S21_DBPX  (S21_H / 100.0f)
-#define S21_RANGES 6
+#define S21_RANGES 7
 static const struct { const char *name; freq_t lo, hi; } s21_ranges[S21_RANGES] = {
   {"Antenna Check band", 0, 0},             // DipStick's own sweep range when the screen opened
   {"HF 1-30 MHz", 1000000, 30000000},
   {"VHF 30-300 MHz", 30000000, 300000000},
   {"UHF 300-1000 MHz", 300000000, 1000000000},
-  {"1-4.2 GHz", 1000000000, FREQUENCY_MAX},
-  {"Full 0.05-4.2 GHz", 50000, FREQUENCY_MAX},
+  {"1-3 GHz", 1000000000, 3000000000ULL},
+  {"3-6.3 GHz", 3000000000ULL, FREQUENCY_MAX},
+  {"Full 0.05-6.3 GHz", 50000, FREQUENCY_MAX},
 };
 static float s21_thru[S21_RANGES][S21_N][2] DT_HI_RAM;   // raw S21 of the thru, per range
 static freq_t s21_thru_lo[S21_RANGES], s21_thru_hi[S21_RANGES];   // 0 = no thru calibration
@@ -631,6 +671,7 @@ static uint8_t s21_loaded, s21_save_bad;
 // so nothing saved before V0.3 moves. 16 bits a value, scaled per range: 0.001 dB steps at the top.
 #define S21_STORE_ADDR  (FLASH2_BASE + 0xB000u)
 #define S21_STORE_MAGIC 0x54313253u                 // "S21T"
+#define S21_STORE_VER   2                           // V0.5: 7 ranges, 64-bit frequencies. Version 1 is read once.
 typedef struct {
   uint32_t magic;
   uint16_t version, points;
@@ -643,9 +684,33 @@ _Static_assert(sizeof(s21_store_t) <= 2 * FLASH2_SECTOR, "the S21 store fits its
 _Static_assert(S21_STORE_ADDR + 2 * FLASH2_SECTOR <= FLASH2_BASE + FLASH2_SIZE, "and is inside FLASH2");
 _Static_assert(SLOT_ADDR(SAVEAREA_MAX) <= S21_STORE_ADDR, "after the last S11 calibration slot");
 _Static_assert(sizeof(s21_store_t) <= sizeof spi_buffer, "built in the drawing buffer");
+// V0.3-V0.4 layout: 6 ranges, 32-bit frequencies. Ranges 0-3 (band, HF, VHF, UHF) are the same now;
+// the old 1-4.2 GHz and full-range thru calibrations do not match a range any more and are dropped.
+#define S21_V1_RANGES 6
+typedef struct {
+  uint32_t magic;
+  uint16_t version, points;
+  uint32_t lo[S21_V1_RANGES], hi[S21_V1_RANGES];
+  float scale[S21_V1_RANGES];
+  int16_t d[S21_V1_RANGES][S21_N][2];
+  uint32_t checksum;
+} s21_store_v1_t;
+static int s21_store_load_v1(void) {
+  const s21_store_v1_t *st = (const s21_store_v1_t *)S21_STORE_ADDR;
+  if (st->magic != S21_STORE_MAGIC || st->version != 1 || st->points != S21_N ||
+      st->checksum != checksum(st, offsetof(s21_store_v1_t, checksum))) return 0;
+  for (int r = 0; r < 4; r++) {
+    s21_thru_lo[r] = st->lo[r]; s21_thru_hi[r] = st->hi[r];
+    for (int i = 0; i < S21_N; i++)
+      for (int k = 0; k < 2; k++) s21_thru[r][i][k] = st->d[r][i][k] * st->scale[r];
+  }
+  return 1;
+}
+static int s21_store_save(void);
 static void s21_store_load(void) {
   const s21_store_t *st = (const s21_store_t *)S21_STORE_ADDR;
-  if (st->magic != S21_STORE_MAGIC || st->version != 1 || st->points != S21_N ||
+  if (s21_store_load_v1()) { s21_store_save(); return; }   // rewritten once in the new layout
+  if (st->magic != S21_STORE_MAGIC || st->version != S21_STORE_VER || st->points != S21_N ||
       st->checksum != checksum(st, offsetof(s21_store_t, checksum))) return;
   for (int r = 0; r < S21_RANGES; r++) {
     s21_thru_lo[r] = st->lo[r]; s21_thru_hi[r] = st->hi[r];
@@ -657,7 +722,7 @@ static int s21_store_save(void) {
   s21_store_t *sp = (s21_store_t *)(void *)spi_buffer;   // the drawing buffer is free while this runs
 #define st (*sp)
   memset(&st, 0, sizeof st);
-  st.magic = S21_STORE_MAGIC; st.version = 1; st.points = S21_N;
+  st.magic = S21_STORE_MAGIC; st.version = S21_STORE_VER; st.points = S21_N;
   for (int r = 0; r < S21_RANGES; r++) {
     float mx = 0;
     for (int i = 0; i < S21_N; i++)
@@ -954,6 +1019,7 @@ int main(void) {
   if (!V3_RAM_224) stop("This build needs 224 KB of RAM", "Option byte EOPB0 is not 0xFE (stock firmware sets it).");
   if (V3_FLASH_KB < 512) stop("This build needs 512 KB of flash", "The flash size register reads less.");
   v3_store_move();
+  props_upgrade();                          // V0.5: calibrations saved by V0.2-V0.4 into the 64-bit layout
 #endif
   int rf = rf_init();
   if (!(rf & RF_ADC_RUNNING)) stop("Receiver sampling did not start", "Please report this.");
@@ -970,6 +1036,10 @@ int main(void) {
                                       "Settings: move FAILED, starting fresh", "Settings: old place already overwritten"};
     if (v3_store_result >= 0 && v3_store_result <= 4)
       text(LCD_W / 2, 544, &dt_font_body, v3_store_result >= 3 ? C_BAD : C_MUTED, C_BG, 1, msg[v3_store_result]);
+  }
+  if (props_upgraded) {                     // V0.5 rewrote older calibration slots
+    char b[48]; char *p = fmt_int(b, props_upgraded); strcpy(p, " calibration(s) converted to V0.5 layout");
+    text(LCD_W / 2, 570, &dt_font_body, C_MUTED, C_BG, 1, b);
   }
   delay_ms(3000);
 #ifdef S21_PROBE

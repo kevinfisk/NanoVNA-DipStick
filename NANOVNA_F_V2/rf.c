@@ -376,7 +376,7 @@ int rf_init(void) {
   return flags;
 }
 
-void rf_set_freq(uint32_t f) {
+void rf_set_freq(rf_freq_t f) {
   static int8_t mode = -1;                           /* 0 = Si5351, 1 = synthesizers */
   static uint32_t last;
   if (f == last && mode >= 0) return;                /* already there (one-frequency modes) */

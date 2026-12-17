@@ -403,9 +403,9 @@ int rf_init(void) {
 
 int rf_v3_lmx(void) { return is_lmx; }
 
-void rf_set_freq(uint32_t f) {
+void rf_set_freq(rf_freq_t f) {
   static int8_t mode = -1;                           /* 0 = Si5351, 1 = synthesizer */
-  static uint32_t last;
+  static rf_freq_t last;
   if (!is_lmx) {                                     /* 10 kHz steps on this kind of board */
     f = (f + 5000u) / 10000u * 10000u;
     if (f < 50000u) f = 50000u;

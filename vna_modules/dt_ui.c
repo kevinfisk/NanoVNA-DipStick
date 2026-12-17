@@ -86,7 +86,7 @@ enum { A_SMITH, A_RX, A_COAXT, A_COUNT };   // the SWR Chart is on the main menu
 #if defined(DT_FV2)
 #ifdef DT_FV3                     // NanoVNA-F V3: its own version number (the same number is in NANOVNA_F_V2/Makefile)
 #undef DT_FV2_VERSION
-#define DT_FV2_VERSION "V0.4"
+#define DT_FV2_VERSION "V0.5"
 #ifdef DT_BUILD_ID                // short, so the commit fits on the About line
 #define DT_FV2_NAME "F V3 "
 #else
@@ -162,6 +162,8 @@ static const dt_calrange_t dt_cal_ranges[] = {
 #ifdef DT_V2
 #ifdef DT_F1
   {"1-1.3 GHz", "1\x83" "1.3 GHz",     1000000000U, 1300000000U, 3},   // original NanoVNA-F: 23cm and ADS-B 1090
+#elif defined(DT_FV3)
+  {"1-6.3 GHz", "1\x83" "6.3 GHz",     1000000000ULL, 6300000000ULL, 3},   // NanoVNA-F V3 (V0.5): its whole synthesizer range
 #else
   {"1-3 GHz",   "1\x83" "3 GHz",       1000000000U, 3000000000U, 3},   // 23cm, ADS-B, 2.4 GHz
 #endif
@@ -346,7 +348,11 @@ void dt_ui_redraw(void) { U.dirty = true; }
 // built in spi_buffer, which is free outside of drawing.
 //------------------------------------------------------------------------------
 #define DT_SAVED_MAX   10
+#ifdef DT_FV3
+#define DT_SAVED_MAGIC 0xD75Bu                // V0.5: 64-bit frequencies, so records saved by V0.4 or older are not read
+#else
 #define DT_SAVED_MAGIC 0xD75Au
+#endif
 typedef struct {
   uint16_t magic, seq;
   uint8_t band, curve_n;
@@ -1779,7 +1785,7 @@ static freq_t dt_kp_value(uint32_t unit) {
   }
   if (!digits) return 0;
   uint64_t hz = whole * unit + frac * unit / div;
-  return hz > 0xFFFFFFFFULL ? 0 : (freq_t)hz;
+  return (uint64_t)(freq_t)hz != hz ? 0 : (freq_t)hz;     // 0 if it does not fit freq_t
 }
 
 static void dt_kp_enter(uint32_t unit) {
