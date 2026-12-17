@@ -3,6 +3,26 @@
 Each version is one snapshot commit on the branch, with a test plan in the project docs
 (`docs/roadmap/`). Build with `make -C NANOVNA_F_V2 V3=1`.
 
+## V0.6: USB serial port and the NanoVNA shell (NanoVNA-Saver)
+
+- **USB serial port** (`usb_cdc.c`, `usb_cdc_desc.h`): a bare-metal CDC ACM device on the AT32F403A's
+  USB block, 48 MHz from the PLL (168 MHz / 3.5), the chip's own D+ pull-up. VID/PID `0483:5740`, the
+  pair every NanoVNA uses and NanoVNA-Saver looks for. Serial number = the MCU's unique ID, so Windows
+  keeps the same COM port number. Windows 10/11, Linux and macOS use their built-in CDC driver.
+  - The USB interrupt (IRQ 20) is the **first interrupt this build takes**; everything else stays polled.
+    At start every other interrupt is cleared in the NVIC, so nothing the bootloader left enabled fires.
+  - If the PC stops reading, output is dropped after 200 ms instead of hanging the unit.
+- **NanoVNA text shell** (`v3_shell.h`): `help`, `info`, `version`, `sweep`, `scan` (with output mask),
+  `frequencies`, `data 0|1`, `pause`, `resume`. `info` says `NanoVNA-F_V3`, so Saver uses its F_V3
+  driver (to 6.3 GHz, 11-801 points); `version` is `0.7.1-DipStick-V3-V0.6`, so Saver uses the one-command
+  `scan ... 0b110` sweep. Values are **raw** (no DipStick calibration applied): calibrate in Saver.
+  - Commands run between DipStick's own sweeps: a waiting command cuts the current sweep short. They wait
+    while a full-screen tool (S21 screen, calibration, menus that block) is open.
+  - No `capture` (screenshots) and no `bandwidth` yet; `help` does not list them, so Saver does not try.
+- PC tests: `tools/test_v3_shell.c` (Saver's detection, info/version parsing, scan mask output, 801
+  points to 6.3 GHz, limits, echo and backspace) and `tools/test_usb_desc.c` (descriptor lengths, IDs,
+  endpoints), both in `tools/host_tests.sh`.
+
 ## V0.5: 64-bit frequencies, 50 kHz to 6.3 GHz
 
 - **Frequencies are 64-bit on the V3 build** (`freq_t` in `dipstick.c`, `dt_freq_t` in `dt_screens.h`,

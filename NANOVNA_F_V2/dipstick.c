@@ -208,6 +208,16 @@ static void config_load(void) {
 #ifdef DT_FV3
 // V0.4 moved the settings area (v3_store.h). Copy the old one across once, before anything is read.
 #include "v3_store.h"
+// V0.6: USB serial port and the NanoVNA text shell, for NanoVNA-Saver and other PC programs
+#include "usb_cdc.h"
+#define V3_SHELL_RAM DT_HI_RAM
+#include "v3_shell.h"
+// Take what the host has sent, up to the end of a line; true when a command waits (run between sweeps)
+static bool v3_pump(void) {
+  int c;
+  while (!v3_shell_ready() && (c = usb_cdc_getc()) >= 0) v3_shell_feed(c);
+  return v3_shell_ready();
+}
 static int v3s_valid(uintptr_t area) {
   const config_t *c = (const config_t *)area;
   return c->magic == FV2_MAGIC && c->checksum == checksum(c, offsetof(config_t, checksum));
@@ -384,6 +394,9 @@ static bool sweep(bool break_on_operation) {
     if (break_on_operation) {
       input_poll();
       if (operation_requested) return false;
+#ifdef DT_FV3
+      if (v3_pump()) return false;          // a USB command waits: run it now, sweep again after
+#endif
     }
   }
   return true;
@@ -554,7 +567,11 @@ static int touch_sample(void) {
   touch_py = TC_Y0 + (b - config.touch[3]) * (TC_Y1 - TC_Y0) / config.touch[4];
   return 1;
 }
+#ifdef DT_FV3
+static bool dt_console_waiting(void) { return v3_pump(); }   // a USB command: stop waiting for a touch
+#else
 static bool dt_console_waiting(void) { return false; }   // this port has no console
+#endif
 static int touch_check(void) {
   int now = touch_sample();
   if (now && !touch_down) {                 // two readings that agree, so a glitch is not a tap
@@ -920,6 +937,31 @@ void dt_ui_enter(void);
 #include "../vna_modules/dt_ui.c"
 #include "callsign.c"
 
+#ifdef DT_FV3
+//------------------------------------------------------------------------------
+// USB shell glue (V0.6): output, measurement, what "info" and "version" say
+//------------------------------------------------------------------------------
+static void v3_out(const char *s, int n) { usb_cdc_write(s, n); usb_cdc_flush(); }
+static void v3_measure(uint64_t f, int what, float s11[2], float s21[2]) {
+  cf_t g;
+  rf_set_freq(f);
+  if (what & 2) { rf_measure_s11(&g, sweep_nsamp); s11[0] = g.re; s11[1] = g.im; }
+  if (what & 4) { rf_measure_s21(&g, 1500); s21[0] = g.re; s21[1] = g.im; }   // as the S21 screen
+}
+static const char *const v3_info[] = {
+  "Board: NanoVNA-F_V3",
+  "Firmware: DipStick V3 " DT_FV2_VERSION
+#ifdef DT_BUILD_ID
+  " (" DT_BUILD_ID ", " DT_BUILD_DATE ")"
+#endif
+  ,
+  "Range: 50 kHz - 6.3 GHz, 1-801 points",
+  "Data: raw S11 and S21, not calibrated; calibrate in the PC program",
+  NULL
+};
+static const sh_io_t v3_sh_io = {v3_out, v3_measure, v3_info, "0.7.1-DipStick-V3-" DT_FV2_VERSION};
+#endif
+
 static void drive_sector(uint32_t sector, uint8_t *buf) { spi_flash_read(sector * 512u, buf, 512); }
 
 //------------------------------------------------------------------------------
@@ -1039,6 +1081,10 @@ int main(void) {
 #endif
   int rf = rf_init();
   if (!(rf & RF_ADC_RUNNING)) stop("Receiver sampling did not start", "Please report this.");
+#ifdef DT_FV3
+  v3_shell_init(&v3_sh_io);
+  usb_cdc_init();                           // from here the USB interrupt is on (the only one)
+#endif
 #ifdef DT_FV3                               // say what was found, for reports
   text(LCD_W / 2, 440, &dt_font_body, C_MUTED, C_BG, 1, "Experimental build for the NanoVNA-F V3");
   text(LCD_W / 2, 466, &dt_font_body, C_TEXT, C_BG, 1, rf_v3_lmx() ? "Synthesizers: LMX type" : "Synthesizers: MAX type");
@@ -1110,6 +1156,9 @@ int main(void) {
   for (;;) {
     bool completed = sweep(true);
     if (completed) dt_sweep_fresh = true;  // before dt_ui_input(), which may change what is swept
+#ifdef DT_FV3
+    if (v3_pump()) v3_shell_run();          // a USB command, between DipStick's own sweeps
+#endif
     input_poll();
     dt_ui_input();
     operation_requested = OP_NONE;

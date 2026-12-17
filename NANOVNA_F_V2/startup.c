@@ -43,8 +43,16 @@ __attribute__((naked)) void Default_Handler(void) {
 #else
 void Default_Handler(void) { for (;;) {} }
 #endif
+#ifdef DT_FV3
+void USB_IRQHandler(void);                  /* usb_cdc.c */
+#endif
+#pragma GCC diagnostic ignored "-Woverride-init"   /* the USB entries replace the default on purpose */
 __attribute__((section(".isr_vector"), used))
 const void *const vectors[16 + 60] = {
   &_estack, (void *)Reset_Handler,
   [2 ... 75] = (void *)Default_Handler,
+#ifdef DT_FV3
+  [16 + 19] = (void *)USB_IRQHandler,       /* USB high priority (unused endpoints types) */
+  [16 + 20] = (void *)USB_IRQHandler,       /* USB low priority: everything this build uses */
+#endif
 };

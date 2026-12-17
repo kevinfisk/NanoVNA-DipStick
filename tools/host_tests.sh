@@ -15,6 +15,9 @@ run() {   # name, extra gcc args...
 run chprintf
 # NanoVNA-F V3: the V0.4 settings-area move (NANOVNA_F_V2/v3_store.h)
 run v3_store -INANOVNA_F_V2
+# NanoVNA-F V3 V0.6: the USB shell as NanoVNA-Saver drives it, and the USB descriptors
+run v3_shell -INANOVNA_F_V2
+run usb_desc -INANOVNA_F_V2
 # Generator band tables: the H4's (F303) and the H/Lite's
 run si5351 -DNANOVNA_F303 -Itools/sim/stub -I. -Ivna_modules
 run si5351 -Itools/sim/stub -I. -Ivna_modules
